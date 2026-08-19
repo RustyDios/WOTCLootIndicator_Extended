@@ -589,20 +589,26 @@ simulated protected function BuildLootIndicator()
 simulated protected function bool ShouldShowLootIndicator (XComGameState_Unit NewUnitState)
 {
 	local name EffectName;
+	local UnitValue UVPersistant;
 
 	//if we don't require scanning, show
 	if (!class'WOTCLootIndicator_Extended'.default.REQUIRE_SCANNING ) { return true; }
 
-	//we require scanning, and have been scanned, and scans persists, show
-	if (bLootIndicatorScanned) { return true; }
+	//we require scanning, and have been scanned and scans persists, show
+	NewUnitState.GetUnitValue('UFE_PersistantScan', UVPersistant);
+	if (bLootIndicatorScanned || UVPersistant.fValue > 0) { return true; }
 
 	//we require scanning, and are currently scanned, show
 	foreach class'WOTCLootIndicator_Extended'.default.ShowLootEffects(EffectName)
 	{
 		if (NewUnitState.IsUnitAffectedByEffectName(EffectName))
 		{
-			bLootIndicatorScanned = class'WOTCLootIndicator_Extended'.default.PERSISTANT_SCANS;	//do scans persist
-			return true;
+			if (class'WOTCLootIndicator_Extended'.default.PERSISTANT_SCANS)	//do scans persist
+			{
+				NewUnitState.SetUnitFloatValue('UFE_PersistantScan', 1, eCleanup_BeginTactical);
+				bLootIndicatorScanned = true;
+			}
+			return true; //we been scanned and have effect
 		}
 	}
 
@@ -676,7 +682,7 @@ simulated protected function UpdateNameRow (XComGameState_Unit NewUnitState)
 
 	if (HUDIconString == "" || HUDIconColour == "")
 	{
-		//FORCE AN UPDATE/CHECK OF THE ICON AND COLOUR BEFORE SETTING IT
+		//FORCE AN UPDATE/CHECK OF THE ICON AND COLOUR BEFORE SETTING IT IF NOT SET
 		FindHUDIconDetails(HUDIconString, HUDIconColour);
 	}
 
@@ -685,8 +691,12 @@ simulated protected function UpdateNameRow (XComGameState_Unit NewUnitState)
 		//HudHeadIcon.SetForegroundColor(class'UIUtilities_Colors'.const.BLACK_HTML_COLOR);
 		HudHeadIcon.LoadIcon(class'UIUtilities_Image'.static.ValidateImagePath(HUDIconString));
 
-		HudHeadIcon.SetBGColor("0x" $ HUDIconColour);
-		HudHeadIcon.LoadIconBG(class'UIUtilities_Image'.static.ValidateImagePath(HUDIconString $"_bg"));
+		if (!class'WOTCLootIndicator_Extended'.default.SHOW_CLASSICONS)
+		{
+			HudHeadIcon.SetBGColor("0x" $ HUDIconColour);
+			HudHeadIcon.LoadIconBG(class'UIUtilities_Image'.static.ValidateImagePath(HUDIconString $"_bg"));
+		}
+
 		HudHeadIcon.Show();
 	}
 	
@@ -1341,18 +1351,32 @@ simulated function TrySetHealthBarColour(optional bool bWasSpecial)
 simulated protected function string GetBarColours_Shield (XComGameState_Unit NewUnitState)
 {
 	local SpecialBarColour SetSpecialBarColour;
+	local UnitValue UVFrostChecked, UVFrostShield;
 
 	//Override frosty shields above all else
 	if ( class'WOTCLootIndicator_Extended'.default.SHIELDBAR_COLOUR_FROSTLEGION)
 	{
+		NewUnitState.GetUnitValue('UFE_FrostShieldsChecked', UVFrostChecked);
+		NewUnitState.GetUnitValue('UFE_FrostShields', UVFrostShield);
+
 		//we only need to run the check once
-		if (!bFrostShieldsChecked)
+		if (!bFrostShieldsChecked || UVFrostChecked.fValue <= 0)
 		{
 			bFrostShieldsChecked = true;
-			bGotFrostShields = NewUnitState.HasAbilityFromAnySource('MZ_FDIceShield'); // <> TODO : Make this a config lookup array?
+
+			// <> TODO : Make this a config lookup array?
+			if (NewUnitState.HasAbilityFromAnySource('MZ_FDIceShield')
+				|| NewUnitState.HasAbilityFromAnySource('MZ_FDChosenIceShield')
+			)
+			{
+				NewUnitState.SetUnitFloatValue('UFE_FrostShields',1,eCleanup_BeginTactical);
+				bGotFrostShields = true; 
+			}
+
+			NewUnitState.SetUnitFloatValue('UFE_FrostShieldsChecked',1,eCleanup_BeginTactical);
 		}
 
-		if (bGotFrostShields)
+		if (bGotFrostShields || UVFrostShield.fValue > 0)
 		{
 			//set as 'frosty' shield colour for the Frost Legion Dudes
 			return class'WOTCLootIndicator_Extended'.default.SHIELDBAR_COLOURHEX_FROSTLEGION;
@@ -1546,8 +1570,8 @@ simulated function RealizeFocusMeter(XComGameState_Unit UnitState)
 	//	Tuple.Data[5].s = `XEXPAND.ExpandString(class'UITacticalHUD_SoldierInfo'.default.FocusLevelDescriptions[FocusState.FocusLevel]);	//TooltipDesc
 	//	Tuple.Data[6].s = class'UITacticalHUD_SoldierInfo'.default.FocusLevelLabel;															//TooltipName
 	//
-	//	1, 2 and 3 are handled here in the UFE
-	//	4, 5 and 6 are handled in the Soldier info panel
+	//	1, 2 and 3 are handled here in the Unit Flag
+	//	4, 5 and 6 are handled in the Soldier Info Panel
 
 	Tuple = class'CHHelpers'.static.GetFocusTuple(UnitState);
 
@@ -1565,7 +1589,7 @@ simulated function RealizeFocusMeter(XComGameState_Unit UnitState)
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 /*
 	WE THEN HAVE A BUNCH OF STUFF SET EVEN LOWER DOWN
-	OFFENSE ARROWS	DEFENSE ARROWS	RANK	MOVES			COVERSHIELD
+	OFFENSE ARROWS	DEFENSE ARROWS	RANK	MOVES	COVERSHIELD
 	SELECTED	TARGETED	ALERTED	SPOTTED
 	HOLDING MISSION ITEM	HOLDING OBJECTIVE ITEM
 	CONCEALMENT		OVERWATCH EYE	CLAYMORE	STATUS ICON (ONLY ONE AT A TIME !)	RUPTURE ICON	BINDED	
@@ -1900,17 +1924,37 @@ function string GetWeaponValue(XComGameState_Unit UnitState, optional bool bGetS
 {
 	local XComGameState_Item	WeaponState;
 	local WeaponDamageValue 	BaseDamageValue;
+	local UnitValue UVChecked, UVPierce, UVShred;
+
+	UnitState.GetUnitValue('UFE_WeaponChecked', UVChecked);
+	UnitState.GetUnitValue('UFE_WeaponPierce', UVPierce);
+	UnitState.GetUnitValue('UFE_WeaponShred', UVShred);
+
+	if (UVChecked.fValue > 0)
+	{
+		return bGetShredInstead ? string(int(UVShred.fValue)) : string(int(UVPierce.fValue));
+	}
 
 	if (!bWeaponChecked)
 	{
 		bWeaponChecked = true;
+		UnitState.SetUnitFloatValue('UFE_WeaponChecked', 1, eCleanup_BeginTactical);
 
 		WeaponState = UnitState.GetPrimaryWeapon();
+		if (WeaponState == none)
+		{
+			//primary weapon was bust, try get secondary instead ... 
+			WeaponState = UnitState.GetSecondaryWeapon();
+		}
+
 		if (WeaponState != none)
 		{
 			WeaponState.GetBaseWeaponDamageValue(none, BaseDamageValue);
 			PierceString.SetValue(string(BaseDamageValue.Pierce));
 			ShredString.SetValue(string(BaseDamageValue.Shred));
+
+			UnitState.SetUnitFloatValue('UFE_WeaponPierce', BaseDamageValue.Pierce, eCleanup_BeginTactical);
+			UnitState.SetUnitFloatValue('UFE_WeaponShred', BaseDamageValue.Shred, eCleanup_BeginTactical);
 		}
 	}
 
@@ -1920,157 +1964,4 @@ function string GetWeaponValue(XComGameState_Unit UnitState, optional bool bGetS
 //	!! MOVED FUNCTION TO ELR TO AVOID DUPLICATE CODE !!
 /*
 function string GetDamageString(XComGameState_Unit UnitState, optional bool bForcedToUseSecondary)
-{
-	local StateObjectReference 		ObjectRef;
-	local X2AbilityTemplateManager 	AbilityManager;
-	local X2AbilityTemplate 		AbilityTemplate;
-	local XComGameState_Tech		BreakthroughTech;
-	local XComGameState_Item 		WeaponState;
-	local X2Techtemplate			TechTemplate;
-	local X2WeaponTemplate 			WeaponTemplate;
-	local X2Effect					TargetEffect;
-	local int minDamage, maxDamage;
-
-    AbilityManager = class'X2AbilityTemplateManager'.static.GetAbilityTemplateManager();
-
-	WeaponState = UnitState.GetPrimaryWeapon();
-
-	//if primary is a bust attempt to get secondary - should fix 'secondary only ' users
-	if (WeaponState == none || bForcedToUseSecondary)
-	{
-		WeaponState = UnitState.GetSecondaryWeapon();
-		bForcedToUseSecondary = true;
-	}
-
-	//if weapon is still bust, bail to perks, if not find damage ranges
-	if (WeaponState != none)
-	{
-		WeaponTemplate = X2WeaponTemplate (WeaponState.GetMyTemplate()) ;
-
-		//calculate min and max damage value from WeaponDamageValues
-		minDamage = WeaponTemplate.BaseDamage.Damage - WeaponTemplate.BaseDamage.Spread;
-		maxDamage = WeaponTemplate.BaseDamage.Damage + WeaponTemplate.BaseDamage.Spread;
-
-		if ( WeaponTemplate.BaseDamage.PlusOne > 0 ) { maxDamage++; }
-
-		// ===== ACCOUNT FOR BREAKTHROUGH DAMAGES TO THE BASE WEAPON, ONLY EVER APPLIES TO PRIMARY WEAPONS !! ===== //
-		// WE ONLY DO THIS CHECK ONCE FOR CASES WHERE THE DAMAGE STRING IS FORCED TO UPDATE, CUTS OUT A HUGE LAG HANG
-		if (!m_BreakthroughBonusesFound)
-		{
-			//get breakthough from HQ
-			foreach `XCOMHQ.TacticalTechBreakthroughs(ObjectRef)
-			{
-				BreakthroughTech = XComGameState_Tech(`XCOMHISTORY.GetGameStateForObjectID(ObjectRef.ObjectID));
-				TechTemplate = BreakthroughTech.GetMyTemplate();
-
-				//see if this units primary weapon meets breakthrough conditionals
-				if (TechTemplate.BreakthroughCondition != none && TechTemplate.BreakthroughCondition.MeetsCondition(WeaponState))
-				{
-					AbilityTemplate = AbilityManager.FindAbilityTemplate( TechTemplate.RewardName );
-
-					//check if this unit has breakthrough abilities/effects
-					if (UnitState.HasAbilityFromAnySource(TechTemplate.RewardName))
-					{
-						foreach AbilityTemplate.AbilityTargetEffects( TargetEffect )
-						{
-							//add value to the unitflags cached bonus
-							m_BreakthroughBonuses = ( m_BreakthroughBonuses + X2Effect_BonusWeaponDamage(TargetEffect).BonusDmg);
-						}
-					}
-				}
-			}
-			m_BreakthroughBonusesFound = true;
-		}
-
-		//bump up damage if the unit is friendly and has a bonus amount 
-		if (m_bIsFriendly.GetValue())
-		{
-			minDamage += m_BreakthroughBonuses;
-			maxDamage += m_BreakthroughBonuses;
-		}
-
-		//=============================================================
-		//=============================================================
-
-		//in case there was a weapon with higher minimum damage than the max ??
-		if (minDamage > maxDamage) { maxDamage = minDamage; }
-
-		//damage output is 'none', force try secondary .. if none and secondary still has none, try perks
-		if( (maxDamage - minDamage < 0 || maxDamage <= 0))
-		{
-			if (bForcedToUseSecondary)
-			{
-				return GetDamageString_FromPerks(UnitState); //"---";
-			}
-
-			return GetDamageString(UnitState, true);
-		}
-
-		//damages are the same, use max
-		if(maxDamage - minDamage == 0)
-		{
-			return string(maxDamage);
-		}
-		
-		//damage is a range, x - y
-		return minDamage $ "-" $ maxDamage;
-	}
-
-	//couldn't find a weapon state
-	return GetDamageString_FromPerks(UnitState); //"-!-";
-}
-
-//this is potentially very intensive as it looks at ALL the units perks and gets absolute minimum to maximum damage output across all perks
-//thus this is only used on units that have no damage display after a primary and secondary weapon check is done
-//which should minimise when this happens, except for fuxxing chryssalid swarms .. and the lost ..
-function string GetDamageString_FromPerks(XComGameState_Unit UnitState)
-{
-	local array<StateObjectReference> arrData;
-	local StateObjectReference Data;
-
-	local XComGameState_Ability AbilityState;
-
-	local WeaponDamageValue MinDamagePreview, MaxDamagePreview;
-	local int AllowsShield, minDamage, maxDamage, minDamageC, maxDamageC;
-
-	arrData = UnitState.Abilities;
-
-	foreach arrData(Data)
-	{
-		AbilityState = XComGameState_Ability(History.GetGameStateForObjectID(Data.ObjectID));
-
-		//MinDamagePreview, MaxDamagePreview, AllowsShield ? are out values
-		//Feeding ourself gets us output damage as ourselves as primary target, not perfect but a neccessary evil ..
-		//Feeding a null Target gets us Mutli-target attacks -- NOT REQUIRED ? IT WAS ALWAYS REPORTING the same as this --
-		AbilityState.GetDamagePreview(UnitState.GetReference(), MinDamagePreview, MaxDamagePreview, AllowsShield);
-
-		minDamageC = MinDamagePreview.Damage - MinDamagePreview.Spread;
-		maxDamageC = MaxDamagePreview.Damage + MaxDamagePreview.Spread;
-
-		if ( MaxDamagePreview.PlusOne > 0) { maxDamageC++; }
-
-		//record the values
-		if (minDamage == 0 && minDamageC > 0)  			{ minDamage = minDamageC; } // intitial setting?
-		if (minDamageC > 0 && minDamageC < minDamage)	{ minDamage = minDamageC; } // found a lower value that is not 0
-		if (maxDamageC > maxDamage) 					{ maxDamage = maxDamageC; } // always increase max if it is higher
-	}
-
-	//in case there was a perk with higher minimum damage than the recorded max ??
-	if (minDamage > maxDamage) { maxDamage = minDamage; }
-
-	//damage output is STILL 'none', subtly report as an 'error'
-	if( (maxDamage - minDamage < 0 || maxDamage <= 0))
-	{
-		return "---";
-	}
-
-	//damages are the same, use max
-	if(maxDamage - minDamage == 0)
-	{
-		return string(maxDamage);
-	}
-	
-	//damage is a range, x - y
-	return minDamage $ "-" $ maxDamage;
-}
 */

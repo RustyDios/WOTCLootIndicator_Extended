@@ -95,8 +95,25 @@ static function string GetDamageString(UIUnitFlagExtended UnitFlag, XComGameStat
 	local X2Techtemplate			TechTemplate;
 	local X2WeaponTemplate 			WeaponTemplate;
 	local X2Effect					TargetEffect;
+	local UnitValue UVmin, UVmax;
 	local int minDamage, maxDamage;
 
+	//if we've already calculated and stored for this tactical return this value instead ... 
+	UnitState.GetUnitValue('UFE_CalculatedDamage_Min', UVMin);
+	UnitState.GetUnitValue('UFE_CalculatedDamage_Max', UVMax);
+	if (UVMin.fValue > 0 || UVMax.fValue > 0)
+	{
+		//damages are the same, use max
+		if(UVMax.fValue - UVMin.fValue == 0)
+		{
+			return string(int(UVMax.fValue));
+		}
+		
+		//damage is a range, x - y
+		return int(UVMin.fValue) $ "-" $ int(UVMax.fValue);
+	}
+
+	//no damage calculation recorded, lets try and find it ...
 	History = `XCOMHISTORY;
     AbilityManager = class'X2AbilityTemplateManager'.static.GetAbilityTemplateManager();
 
@@ -109,7 +126,7 @@ static function string GetDamageString(UIUnitFlagExtended UnitFlag, XComGameStat
 		bForcedToUseSecondary = true;
 	}
 
-	//if weapon is still bust, bail to perks, if not find damage ranges
+	//if weapon is still bust bail to perks, if weapon was found find damage ranges
 	if (WeaponState != none)
 	{
 		WeaponTemplate = X2WeaponTemplate (WeaponState.GetMyTemplate()) ;
@@ -163,15 +180,18 @@ static function string GetDamageString(UIUnitFlagExtended UnitFlag, XComGameStat
 		//in case there was a weapon with higher minimum damage than the max ??
 		if (minDamage > maxDamage) { maxDamage = minDamage; }
 
+		UnitState.SetUnitFloatValue('UFE_CalculatedDamage_Min', minDamage, eCleanup_BeginTactical);
+		UnitState.SetUnitFloatValue('UFE_CalculatedDamage_Max', maxDamage, eCleanup_BeginTactical);
+
 		//damage output is 'none', force try secondary .. if none and secondary still has none, try perks
 		if( (maxDamage - minDamage < 0 || maxDamage <= 0))
 		{
 			if (bForcedToUseSecondary)
 			{
-				return GetDamageString_FromPerks(UnitState); //"-!-";
+				return GetDamageString_FromPerks(UnitState); //"-!-"; no weapons found
 			}
 
-			return GetDamageString(UnitFlag, UnitState, true);
+			return GetDamageString(UnitFlag, UnitState, true);//use secondary
 		}
 
 		//damages are the same, use max
@@ -185,7 +205,7 @@ static function string GetDamageString(UIUnitFlagExtended UnitFlag, XComGameStat
 	}
 
 	//couldn't find a weapon state
-	return GetDamageString_FromPerks(UnitState); //"-!-";
+	return GetDamageString_FromPerks(UnitState); //"-!-"; no weapons found
 }
 
 //this is potentially very intensive as it looks at ALL the units perks and gets absolute minimum to maximum damage output across all perks
@@ -227,6 +247,9 @@ static function string GetDamageString_FromPerks(XComGameState_Unit UnitState)
 
 	//in case there was a perk with higher minimum damage than the recorded max ??
 	if (minDamage > maxDamage) { maxDamage = minDamage; }
+
+	UnitState.SetUnitFloatValue('UFE_CalculatedDamage_Min', minDamage, eCleanup_BeginTactical);
+	UnitState.SetUnitFloatValue('UFE_CalculatedDamage_Max', maxDamage, eCleanup_BeginTactical);
 
 	//damage output is STILL 'none', subtly report as an 'error'
 	if( (maxDamage - minDamage < 0 || maxDamage <= 0))
